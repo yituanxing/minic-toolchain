@@ -520,4 +520,5 @@ static int switch513(int key) {
     default: return -1;
     }
 }
-int main(void) { return switch513(0) != 0 || switch513(512) != 512; }
+volatile int selected_case = 512;
+int main(void) { return switch513(selected_case) != 512 || switch513(selected_case - 512) != 0; }
