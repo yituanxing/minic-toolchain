@@ -3,6 +3,7 @@
 
 #include "compiler/c_lower/core_ir_source.h"
 #include "compiler/c_lower/reentry_index.h"
+#include "compiler/inline_specialize_common.h"
 #include "frontend/function_body.h"
 #include "target/source_policy/source_info.h"
 
@@ -17,6 +18,7 @@ MinicCoreLowerStatus minic_core_lower_function(const MinicFunctionBodyView *body
                                                MinicCoreSourceBuilder *output);
 MinicCoreLowerStatus minic_core_lower_function_with_index(
     const MinicFunctionBodyView *body, const MinicTargetInvocation *target,
-    MinicCoreSourceBuilder *output, MinicCoreReentryIndex *index);
+    MinicCoreSourceBuilder *output, MinicCoreReentryIndex *index,
+    const MinicInlineVariantIndex *variants);
 
 #endif

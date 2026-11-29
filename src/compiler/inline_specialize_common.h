@@ -24,6 +24,22 @@ enum {
     MINIC_INLINE_SPEC_FACT_ALL = 7U
 };
 
+/* Immutable post-specialization handoff: canonical source FunctionId ->
+ * sorted clone FunctionIds. A shared source CALL can have different targets
+ * in different caller instances; Core must still prove callsite facts. */
+typedef struct MinicInlineVariantIndex {
+    const MinicC0Program *program;
+    size_t function_count;
+    size_t *offsets; /* CSR function_count + 1 */
+    MinicFunctionId *variants; /* sorted FunctionId within each source */
+} MinicInlineVariantIndex;
+bool minic_inline_variant_index_build(
+    const MinicC0Program *, MinicInlineVariantIndex *);
+bool minic_inline_variant_index_range(
+    const MinicInlineVariantIndex *, const MinicC0Program *,
+    MinicFunctionId, const MinicFunctionId **, size_t *);
+void minic_inline_variant_index_destroy(MinicInlineVariantIndex *);
+
 /* Source-only opaque GNU asm reachability/clone eligibility. */
 bool minic_inline_source_has_opaque_asm_reference(
     const MinicC0Program *program, const MinicFunction *source);
@@ -42,6 +58,15 @@ typedef struct MinicInlineCallPlan {
     MinicFunctionId *source_owners;
     size_t source_owner_count;
     size_t source_function_limit;
+    /* During the three discovery passes this is the ONLY mutable source
+     * FunctionId -> ordered clone identity catalog. Clone IDs are appended
+     * exactly once; source CALL ExpressionIds are never retargeted. */
+    MinicFunctionId *variant_heads;
+    MinicFunctionId *variant_tails;
+    MinicFunctionId *variant_next; /* [clone_id - variant_source_count] */
+    size_t variant_source_count;
+    size_t variant_count;
+    size_t variant_capacity;
 } MinicInlineCallPlan;
 
 bool minic_inline_call_plan_initialize(
@@ -52,6 +77,14 @@ bool minic_inline_call_plan_set(
     MinicInlineCallPlan *plan, MinicExpressionId expression_id,
     MinicFunctionId function_id);
 void minic_inline_call_plan_destroy(MinicInlineCallPlan *plan);
+/* Called only after a complete clone has been appended to the Program.
+ * No full FunctionId scan is needed by any producer. */
+bool minic_inline_call_plan_register_variant(
+    MinicInlineCallPlan *, MinicFunctionId source_id, MinicFunctionId clone_id);
+/* Freeze the producer's identity catalog into the identical CSR contract
+ * borrowed by both initial and late Core lowering. No second source scan. */
+bool minic_inline_variant_index_publish(
+    const MinicInlineCallPlan *, MinicInlineVariantIndex *);
 bool minic_inline_call_plan_copy_source_owners(
     MinicInlineCallPlan *plan, size_t function_limit,
     MinicFunctionId *owners, size_t owner_count);
@@ -83,7 +116,7 @@ bool minic_inline_spec_key_matches(
     const MinicInlineSpecializationKey *key, unsigned int fact_mask,
     size_t parameter_count);
 MinicFunctionId minic_inline_spec_find_variant(
-    const MinicC0Program *program, const MinicFunction *source,
+    const MinicInlineCallPlan *plan, const MinicFunction *source,
     const MinicFunction *caller, MinicFunctionId source_id,
     const MinicInlineSpecializationKey *key, unsigned int fact_mask,
     size_t first_index);

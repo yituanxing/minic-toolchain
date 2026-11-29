@@ -8,7 +8,8 @@
 /* One constructor for all source specialization facts. */
 bool minic_static_integer_specialization_eligible(const MinicFunction *source);
 bool minic_inline_spec_add_variant(
-    MinicC0Program *program, MinicFunctionId source_id,
+    MinicC0Program *program, MinicInlineCallPlan *plan,
+    MinicFunctionId source_id,
     const MinicFunction *caller, const MinicInlineSpecializationKey *key,
     unsigned int fact_mask, size_t ordinal, MinicFunctionId *specialized_id);
 bool minic_inline_spec_resolve_call(

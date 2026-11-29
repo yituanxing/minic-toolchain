@@ -207,15 +207,19 @@
 
 ### MC-007 整数与符号特化无法组合
 
-- **位置：** `src/compiler/inline_integer.c` 传递特化、`inline_symbolic.c:780–814`、`src/core/core_lower_calls.c`。
-- **证据：** `mid(key, k) → leaf(key, k)`，两 caller 分别提供不同静态 key 且 `k=1`。整数阶段建出 leaf 的整数 clone，却没有将事实归到具体 CALL 实例；符号阶段读共享原始 CALL，`transitive=0`，最终 Core 报不支持的 leaf clone。修正探针中的 x86 GNU ASM 为合法 `.balign 8` 后，GCC `-O2 -c` 通过而 MiniC `-S` 失败。
-- **修复门槛：** 与 MC-006 共用实例事实模型；联合整数＋符号特化不丢任何一方事实。
+- **状态：** `OPEN`（原始 GNU `i` 立即量编译差分仍未全链路通过）；源函数实例归属已进行结构修复。
+- **历史问题：** 不同调用者共用 source `FunctionBody`，整数、符号、布尔范围克隆各自扫描全部 `FunctionId`，再由 Core 每遇一个 CALL 全表扫描，难以证明同一 `ExpressionId` 对不同 caller 的实例事实没有丢失。
+- **2026-11-29 新架构：** `MinicInlineCallPlan` 独占 per-canonical-source 追加式 clone 身份目录，三个生产端统一 `register_variant/find_variant`；`minic_inline_variant_index_publish` 直接把该目录冻结交给 `MinicCoreFunctionSet`，Core 初次与晚降级共用，旧四处“对每次调用遍历全部 FunctionId”的生产路径已退役。Core 仍逐调用者验证 integer/symbol/boolean 实际输入事实和节区。
+- **正向证据：** `tests/compiler/c0/mc007_inline_combined_facts.c` 的双调用者＋中间 wrapper 案例通过，`MINIC_INLINE_INSTANCE_TRACE` 确认 caller `__minic_inline_spec_1_7` / `_1_8` 分别选择 `__minic_inline_spec_0_9` / `_0_10`，包含不同 symbol＋integer 组合。Native matrix 211/211 PASS：GitHub Actions [#46281130351](https://github.com/yituanxing/minic-toolchain/actions/runs/46281130351)；整套 C11 `-Werror`、parser、MiniAS/MiniPP 同次通过。
+- **尚未完成的差分：** 原始有效 GNU `__asm__(".balign 8" : : "i"(key), "i"(immediate))` 案例，GCC `-O2` 可接受；MiniC x86 Core 事实上选择了正确的组合 clone，但机器选择器给出 `x86 typed reject opaque: ... template=.balign 8` / `stage=select`（[Actions #46280894860](https://github.com/yituanxing/minic-toolchain/actions/runs/46280894860)）。原版反例永久保留在 `tests/compiler/audit/mc007_inline_combined_facts_gnu_immediate_gap.c`，不能把去掉 GNU ASM 的架构单测等同于该语义缺口修好。
+- **收尾门槛：** 明确拆开 Core 实例组合与 Source/Machine GNU ASM 准入；修复目标端可执行 GNU ASM 合同后重新跑原始 gcc/MiniC ELF 与 runtime 差分，并恢复完整 Stage4/Linux/跨目标/性能回归。
 
 ### MC-008 符号特化过度要求整数参数常量化
 
-- **位置：** `src/compiler/inline_symbolic.c` 的 `minic_inline_symbolic_integer_inputs_are_closed` 等检查。
-- **证据：** `leaf(int *key, int k)` 中 GNU ASM 只要求 `key` 为立即量，`k` 正常运行时使用；GCC `-O2 -c` 成功，MiniC `-S` 拒绝 `leaf`。当前算法要求**所有**整数参数已知才准符号特化。
-- **修复门槛：** 按实际立即量操作数和已知事实需求判定，不强制无关整数形参常量化；与 MC-006/007 共同回归。
+- **状态：** `OPEN`（符号-only 克隆生产端已修复过度门控；原始 GNU ASM 模板的 x86 Typed MachineIR 端仍拒编）。
+- **历史问题：** `inline_symbolic.c:minic_inline_symbolic_integer_inputs_are_closed` 在符号特化前要求所有整数参数常量化；`leaf(int *key, int k)` 中仅 `key` 被 GNU `i` 约束使用，`k` 本可运行时传递。
+- **2026-11-29 变更：** 已删除该全整数门控函数及直接／传递调用处的两个强制检查；生产端只记录已证常量事实，动态 `k` 合法保留，实际需要立即量的用法由 Core 具体 operand 处理。新 `tests/compiler/c0/mc008_symbolic_dynamic_integer.c` 以 Core 选择器 trace 验证 `mc008_wrapper → __minic_inline_spec_0_3`，而整数形参 `integer=0`；GNU/MiniC 原生值一致，纳入 211-case matrix。
+- **仍未闭环：** 原始 GNU `".balign 8" : : "i"(key)` x86 Typed MachineIR 仍拒绝，见 `tests/compiler/audit/mc008_symbolic_dynamic_integer_gnu_immediate_gap.c`。既不能恢复“所有整数必为常量”的旧门控，也不能伪称原始 GNU ASM 差分 PASS；需后端独立处理，原始反例重测后方可关单。
 
 ### MC-009 表达式探测回滚遗漏 owned CALL 参数
 

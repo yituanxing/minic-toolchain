@@ -400,11 +400,11 @@ static bool minic_close_original_inline_caller_sections(
             return false;
         }
         variant_id = minic_inline_spec_find_variant(
-            program, &source, &caller, source_id, &key,
+            call_plan, &source, &caller, source_id, &key,
             MINIC_INLINE_SPEC_FACT_ALL, 0U);
         if (variant_id == MINIC_FUNCTION_INVALID) {
-            if (added >= 1024U || !minic_inline_spec_add_variant(
-                    program, source_id, &caller, &key, MINIC_INLINE_SPEC_FACT_ALL,
+            if (!minic_inline_spec_add_variant(
+                    program, call_plan, source_id, &caller, &key, MINIC_INLINE_SPEC_FACT_ALL,
                     program->function_count, &variant_id)) {
                 minic_inline_initial_owners_destroy(&owners);
                 return false;
@@ -496,15 +496,15 @@ static bool minic_specialize_inline_boolean_range_calls_for_pass(
             continue;
         }
         variant_id = minic_inline_spec_find_variant(
-            program, &source, caller, source_id, &key,
+            call_plan, &source, caller, source_id, &key,
             MINIC_INLINE_SPEC_FACT_ALL, 0U);
         if (variant_id == MINIC_FUNCTION_INVALID) {
-            /* FIXME(MC-043): exhausting a speculative clone budget also
-             * aborts ordinary legal C call sites here. The transitive
-             * quota path below has the same failure contract. */
-            if (direct_clone_count + transitive_clone_count >= 1024U ||
-                !minic_inline_spec_add_variant(
-                    program, source_id, caller, &key, MINIC_INLINE_SPEC_FACT_ALL,
+            if (direct_clone_count + transitive_clone_count >= 1024U) {
+                /* An optional Boolean-range clone cannot limit legal C. */
+                continue;
+            }
+            if (!minic_inline_spec_add_variant(
+                    program, call_plan, source_id, caller, &key, MINIC_INLINE_SPEC_FACT_ALL,
                     program->function_count, &variant_id)) {
                 minic_inline_initial_owners_destroy(&initial_owners);
                 return false;
@@ -619,12 +619,15 @@ static bool minic_specialize_inline_boolean_range_calls_for_pass(
                     continue;
                 }
                 variant_id = minic_inline_spec_find_variant(
-                    program, &source, &caller, source_id, &key,
+                    call_plan, &source, &caller, source_id, &key,
                     MINIC_INLINE_SPEC_FACT_ALL, 0U);
                 if (variant_id == MINIC_FUNCTION_INVALID) {
-                    if (direct_clone_count + transitive_clone_count >= 1024U ||
-                        !minic_inline_spec_add_variant(
-                            program, source_id, &caller, &key, MINIC_INLINE_SPEC_FACT_ALL,
+                    if (direct_clone_count + transitive_clone_count >= 1024U) {
+                        /* Preserve the ordinary nested CALL on exhaustion. */
+                        continue;
+                    }
+                    if (!minic_inline_spec_add_variant(
+                            program, call_plan, source_id, &caller, &key, MINIC_INLINE_SPEC_FACT_ALL,
                             program->function_count, &variant_id)) {
                         minic_inline_call_worklist_destroy(&worklist);
                         return false;
