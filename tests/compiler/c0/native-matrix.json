@@ -9277,7 +9277,8 @@
     "gnu_flags": "-std=gnu11 -O2 -no-pie",
     "exit": 0,
     "native": true,
-    "marker": "MC096_SWITCH_513=PASS GCC_O2_MiniC"
+    "marker": "MC096_SWITCH_513=PASS GCC_O2_MiniC",
+    "relay_compile_stderr": true
   },
   "audit-mc043-budget-constant-p-2049": {
     "source": "audit/mc043_budget_constant_p_2049",
@@ -9287,6 +9288,7 @@
     "gnu_flags": "-std=gnu11 -O2 -no-pie",
     "exit": 0,
     "native": true,
-    "marker": "MC043_ALWAYS_INLINE_2049=PASS semantic_quota_fallback"
+    "marker": "MC043_ALWAYS_INLINE_2049=PASS semantic_quota_fallback",
+    "relay_compile_stderr": true
   }
 }
