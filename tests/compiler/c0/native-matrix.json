@@ -9268,5 +9268,15 @@
     "native": true,
     "compare": false,
     "marker": "MC068_MANDATORY_INLINE_CALLER_FRAME=PASS GCC_O2_MiniC"
+  },
+  "audit-mc096-switch-513-case-limit": {
+    "source": "audit/mc096_switch_513_case_limit",
+    "targets": [
+      "x86_64"
+    ],
+    "gnu_flags": "-std=gnu11 -O2 -no-pie",
+    "exit": 0,
+    "native": true,
+    "marker": "MC096_SWITCH_513=PASS GCC_O2_MiniC"
   }
 }
