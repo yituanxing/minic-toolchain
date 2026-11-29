@@ -228,7 +228,8 @@ static const MinicFunction *core_select_direct_call_specialization(
     CoreInlineCallFact actual[MINIC_MAX_FUNCTION_PARAMETERS];
     size_t best_integer = 0U, best_symbolic = 0U, best_boolean = 0U;
     size_t best_exact_symbolic = 0U;
-    size_t candidate_index, i;
+    const MinicFunctionId *candidate_ids = NULL;
+    size_t candidate_count = 0U, candidate_index, i;
     bool arguments_pure = true;
 
     if (context == NULL || context->body == NULL ||
@@ -242,6 +243,10 @@ static const MinicFunction *core_select_direct_call_specialization(
         source_id = source_callee->specialization_source;
     if (source_id >= program->function_count) return source_callee;
     source = &program->functions[source_id];
+    if (!minic_inline_variant_index_range(
+            context->variants, program, source_id, &candidate_ids,
+            &candidate_count))
+        return source_callee;
     if (!source->is_defined || !source->is_internal ||
         source->is_variadic || source->alias_target != MINIC_FUNCTION_INVALID ||
         source->parameter_count != expression->value.call.argument_count ||
@@ -303,9 +308,12 @@ static const MinicFunction *core_select_direct_call_specialization(
     }
 
     best = source;
-    for (candidate_index = 0U; candidate_index < program->function_count;
+    /* This canonical source's candidates are already ordered by FunctionId.
+     * Preserve existing callsite proof, priorities and tie behavior verbatim. */
+    for (candidate_index = 0U; candidate_index < candidate_count;
          ++candidate_index) {
-        const MinicFunction *candidate = &program->functions[candidate_index];
+        const MinicFunction *candidate =
+            &program->functions[candidate_ids[candidate_index]];
         size_t integers = 0U, symbols = 0U, booleans = 0U;
         size_t exact_symbolic = 0U;
         bool compatible = true;
@@ -363,6 +371,29 @@ static const MinicFunction *core_select_direct_call_specialization(
             best_symbolic = symbols;
             best_boolean = booleans;
             best_exact_symbolic = exact_symbolic;
+        }
+    }
+    if (context->trace_inline_instances) {
+        (void)fprintf(stderr,
+            "MINIC_INLINE_INSTANCE_TRACE caller=%s source=%s candidates=%zu "
+            "selected=%s pure=%u\n",
+            context->source_function != NULL &&
+                context->source_function->name != NULL
+                ? context->source_function->name : "?",
+            source->name != NULL ? source->name : "?",
+            candidate_count, best->name != NULL ? best->name : "?",
+            (unsigned int)arguments_pure);
+        for (i = 0U; i < source->parameter_count; ++i) {
+            (void)fprintf(stderr,
+                "MINIC_INLINE_INSTANCE_FACT parameter=%zu "
+                "integer=%u bits=%llu symbolic=%u symbol=%s "
+                "offset=%lld boolean=%u\n",
+                i, (unsigned int)actual[i].integer_known,
+                (unsigned long long)actual[i].integer_bits,
+                (unsigned int)actual[i].symbolic_known,
+                actual[i].symbol != NULL ? actual[i].symbol : "?",
+                (long long)actual[i].symbol_addend,
+                (unsigned int)actual[i].boolean_range_known);
         }
     }
     return best;

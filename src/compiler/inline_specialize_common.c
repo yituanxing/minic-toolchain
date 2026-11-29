@@ -35,13 +35,127 @@ bool minic_inline_source_has_opaque_asm_reference(
         program, source->name, source->name_length);
 }
 
+/* The only immutable post-discovery source-to-clone catalog.
+ * This is not a shared ExpressionId to chosen callee map: Core retains
+ * the complete caller-specific argument fact proof before selecting. */
+bool minic_inline_variant_index_build(
+    const MinicC0Program *program, MinicInlineVariantIndex *index) {
+    size_t count, i, *offsets = NULL, *cursors = NULL;
+    MinicFunctionId *variants = NULL;
+    if (program == NULL || index == NULL || index->program != NULL ||
+        index->offsets != NULL || index->variants != NULL ||
+        index->function_count != 0U ||
+        (program->function_count != 0U && program->functions == NULL))
+        return false;
+    count = program->function_count;
+    if (count == SIZE_MAX ||
+        count + 1U > SIZE_MAX / sizeof(*offsets) ||
+        count > SIZE_MAX / sizeof(*cursors))
+        return false;
+    offsets = (size_t *)calloc(count + 1U, sizeof(*offsets));
+    if (offsets == NULL) return false;
+    for (i = 0U; i < count; ++i) {
+        const MinicFunction *fn = &program->functions[i];
+        MinicFunctionId source = fn->specialization_source;
+        if (!fn->is_integer_specialization) continue;
+        if (source >= count || source == i ||
+            program->functions[source].is_integer_specialization ||
+            offsets[source + 1U] == SIZE_MAX)
+            goto failed;
+        ++offsets[source + 1U];
+    }
+    for (i = 1U; i <= count; ++i) {
+        if (offsets[i] > SIZE_MAX - offsets[i - 1U]) goto failed;
+        offsets[i] += offsets[i - 1U];
+    }
+    if (offsets[count] > SIZE_MAX / sizeof(*variants)) goto failed;
+    if (offsets[count] != 0U) {
+        variants = (MinicFunctionId *)malloc(offsets[count] * sizeof(*variants));
+        if (variants == NULL) goto failed;
+    }
+    if (count != 0U) {
+        cursors = (size_t *)malloc(count * sizeof(*cursors));
+        if (cursors == NULL) goto failed;
+        (void)memcpy(cursors, offsets, count * sizeof(*cursors));
+    }
+    for (i = 0U; i < count; ++i) {
+        const MinicFunction *fn = &program->functions[i];
+        if (fn->is_integer_specialization)
+            variants[cursors[fn->specialization_source]++] = (MinicFunctionId)i;
+    }
+    free(cursors);
+    index->program = program;
+    index->function_count = count;
+    index->offsets = offsets;
+    index->variants = variants;
+    return true;
+failed:
+    free(cursors);
+    free(variants);
+    free(offsets);
+    return false;
+}
+
+bool minic_inline_variant_index_range(
+    const MinicInlineVariantIndex *index, const MinicC0Program *program,
+    MinicFunctionId source_id, const MinicFunctionId **variants,
+    size_t *count) {
+    size_t first, last;
+    if (index == NULL || program == NULL || variants == NULL || count == NULL ||
+        index->program != program ||
+        index->function_count != program->function_count ||
+        index->offsets == NULL || source_id >= index->function_count)
+        return false;
+    first = index->offsets[source_id];
+    last = index->offsets[source_id + 1U];
+    if (last < first || (last != first && index->variants == NULL)) return false;
+    *variants = last == first ? NULL : &index->variants[first];
+    *count = last - first;
+    return true;
+}
+
+void minic_inline_variant_index_destroy(MinicInlineVariantIndex *index) {
+    if (index == NULL) return;
+    free(index->offsets);
+    free(index->variants);
+    (void)memset(index, 0, sizeof(*index));
+}
+
 bool minic_inline_call_plan_initialize(
     MinicInlineCallPlan *plan, const MinicC0Program *program) {
+    size_t i, count;
+    MinicFunctionId *heads = NULL, *tails = NULL;
     if (plan == NULL || program == NULL || plan->program != NULL ||
         plan->selected != NULL || plan->selected_count != 0U ||
         plan->source_owners != NULL || plan->source_owner_count != 0U ||
-        plan->source_function_limit != 0U)
+        plan->source_function_limit != 0U ||
+        plan->variant_heads != NULL || plan->variant_tails != NULL ||
+        plan->variant_next != NULL || plan->variant_source_count != 0U ||
+        plan->variant_count != 0U || plan->variant_capacity != 0U ||
+        (program->function_count != 0U && program->functions == NULL))
         return false;
+    count = program->function_count;
+    if (count > SIZE_MAX / sizeof(*heads)) return false;
+    if (count != 0U) {
+        heads = (MinicFunctionId *)malloc(count * sizeof(*heads));
+        tails = (MinicFunctionId *)malloc(count * sizeof(*tails));
+        if (heads == NULL || tails == NULL) {
+            free(heads);
+            free(tails);
+            return false;
+        }
+        for (i = 0U; i < count; ++i) {
+            if (program->functions[i].is_integer_specialization) {
+                free(heads);
+                free(tails);
+                return false; /* Clone production has already begun. */
+            }
+            heads[i] = tails[i] = MINIC_FUNCTION_INVALID;
+        }
+    }
+    plan->variant_heads = heads;
+    plan->variant_tails = tails;
+    plan->variant_source_count = count;
     plan->program = program;
     return true;
 }
@@ -96,7 +210,117 @@ void minic_inline_call_plan_destroy(MinicInlineCallPlan *plan) {
     if (plan == NULL) return;
     free(plan->selected);
     free(plan->source_owners);
+    free(plan->variant_heads);
+    free(plan->variant_tails);
+    free(plan->variant_next);
     (void)memset(plan, 0, sizeof(*plan));
+}
+
+bool minic_inline_call_plan_register_variant(
+    MinicInlineCallPlan *plan, MinicFunctionId source_id,
+    MinicFunctionId clone_id) {
+    const MinicC0Program *program;
+    const MinicFunction *function;
+    MinicFunctionId *next;
+    size_t capacity;
+    if (plan == NULL || (program = plan->program) == NULL ||
+        source_id >= plan->variant_source_count ||
+        plan->variant_heads == NULL || plan->variant_tails == NULL ||
+        plan->variant_source_count > SIZE_MAX - plan->variant_count - 1U ||
+        clone_id != plan->variant_source_count + plan->variant_count ||
+        program->function_count != clone_id + 1U)
+        return false;
+    function = &program->functions[clone_id];
+    if (!function->is_integer_specialization ||
+        function->specialization_source != source_id ||
+        program->functions[source_id].is_integer_specialization)
+        return false;
+    if (plan->variant_count == plan->variant_capacity) {
+        capacity = plan->variant_capacity == 0U ? 16U :
+            plan->variant_capacity > SIZE_MAX / 2U
+                ? plan->variant_count + 1U : plan->variant_capacity * 2U;
+        if (capacity > SIZE_MAX / sizeof(*next)) return false;
+        next = (MinicFunctionId *)realloc(
+            plan->variant_next, capacity * sizeof(*next));
+        if (next == NULL) return false;
+        plan->variant_next = next;
+        plan->variant_capacity = capacity;
+    }
+    plan->variant_next[plan->variant_count] = MINIC_FUNCTION_INVALID;
+    if (plan->variant_heads[source_id] == MINIC_FUNCTION_INVALID) {
+        plan->variant_heads[source_id] = clone_id;
+    } else {
+        const MinicFunctionId tail = plan->variant_tails[source_id];
+        if (tail < plan->variant_source_count ||
+            tail >= clone_id)
+            return false;
+        plan->variant_next[tail - plan->variant_source_count] = clone_id;
+    }
+    plan->variant_tails[source_id] = clone_id;
+    ++plan->variant_count;
+    return true;
+}
+
+/* Publication is transactional: Core only receives a fully checked frozen
+ * map built from the producer's append ledger, never a second O(all clones)
+ * scan. Source->clone identities and source CALL IDs have separate owners. */
+bool minic_inline_variant_index_publish(
+    const MinicInlineCallPlan *plan, MinicInlineVariantIndex *index) {
+    const MinicC0Program *program;
+    size_t count, source, cursor = 0U, *offsets = NULL;
+    MinicFunctionId *variants = NULL;
+    if (plan == NULL || (program = plan->program) == NULL ||
+        index == NULL || index->program != NULL || index->offsets != NULL ||
+        index->variants != NULL || index->function_count != 0U ||
+        plan->variant_source_count > SIZE_MAX - plan->variant_count ||
+        program->function_count !=
+            plan->variant_source_count + plan->variant_count)
+        return false;
+    count = program->function_count;
+    if (count == SIZE_MAX || count + 1U > SIZE_MAX / sizeof(*offsets) ||
+        plan->variant_count > SIZE_MAX / sizeof(*variants))
+        return false;
+    offsets = (size_t *)calloc(count + 1U, sizeof(*offsets));
+    if (offsets == NULL) return false;
+    if (plan->variant_count != 0U) {
+        variants = (MinicFunctionId *)malloc(
+            plan->variant_count * sizeof(*variants));
+        if (variants == NULL) goto failed;
+    }
+    for (source = 0U; source < plan->variant_source_count; ++source) {
+        MinicFunctionId candidate = plan->variant_heads[source];
+        MinicFunctionId previous = MINIC_FUNCTION_INVALID;
+        while (candidate != MINIC_FUNCTION_INVALID) {
+            const MinicFunction *fn;
+            if (cursor >= plan->variant_count ||
+                candidate < plan->variant_source_count ||
+                candidate >= count ||
+                (previous != MINIC_FUNCTION_INVALID && candidate <= previous))
+                goto failed;
+            fn = &program->functions[candidate];
+            if (!fn->is_integer_specialization ||
+                fn->specialization_source != source)
+                goto failed;
+            variants[cursor++] = candidate;
+            previous = candidate;
+            candidate = plan->variant_next[
+                candidate - plan->variant_source_count];
+        }
+        if (plan->variant_tails[source] != previous) goto failed;
+        offsets[source + 1U] = cursor;
+    }
+    if (cursor != plan->variant_count) goto failed;
+    for (source = plan->variant_source_count; source < count; ++source)
+        offsets[source + 1U] = cursor;
+    index->program = program;
+    index->function_count = count;
+    index->offsets = offsets;
+    index->variants = variants;
+    return true;
+failed:
+    free(variants);
+    free(offsets);
+    return false;
 }
 
 /* The canonical FunctionBody graph is immutable throughout the three inline
@@ -267,21 +491,33 @@ bool minic_inline_spec_key_matches(
 }
 
 MinicFunctionId minic_inline_spec_find_variant(
-    const MinicC0Program *program, const MinicFunction *source,
+    const MinicInlineCallPlan *plan, const MinicFunction *source,
     const MinicFunction *caller, MinicFunctionId source_id,
     const MinicInlineSpecializationKey *key, unsigned int fact_mask,
     size_t first_index) {
-    size_t i;
-    if (program == NULL || source == NULL || key == NULL ||
+    const MinicC0Program *program;
+    MinicFunctionId candidate;
+    if (plan == NULL || (program = plan->program) == NULL ||
+        source == NULL || key == NULL ||
         first_index > program->function_count ||
-        source_id >= program->function_count ||
-        source->parameter_count > MINIC_MAX_FUNCTION_PARAMETERS)
+        source_id >= plan->variant_source_count ||
+        source->parameter_count > MINIC_MAX_FUNCTION_PARAMETERS ||
+        plan->variant_heads == NULL)
         return MINIC_FUNCTION_INVALID;
-    for (i = first_index; i < program->function_count; ++i)
-        if (minic_inline_spec_key_matches(
-                &program->functions[i], source, caller, source_id, key,
-                fact_mask, source->parameter_count))
-            return (MinicFunctionId)i;
+    candidate = plan->variant_heads[source_id];
+    while (candidate != MINIC_FUNCTION_INVALID) {
+        if (candidate >= program->function_count ||
+            candidate < plan->variant_source_count ||
+            candidate - plan->variant_source_count >= plan->variant_count)
+            return MINIC_FUNCTION_INVALID;
+        if (candidate >= first_index &&
+            minic_inline_spec_key_matches(
+                &program->functions[candidate], source, caller, source_id,
+                key, fact_mask, source->parameter_count))
+            return candidate;
+        candidate = plan->variant_next[
+            candidate - plan->variant_source_count];
+    }
     return MINIC_FUNCTION_INVALID;
 }
 

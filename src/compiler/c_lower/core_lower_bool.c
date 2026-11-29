@@ -57,13 +57,6 @@ static bool core_bool_has_entry_zero_initializer(
     return false;
 }
 
-/* Core lower_block owns the canonical external goto/asm-goto reentry
-   oracle.  It is defined later in this translation unit. */
-bool minic_core_lower_unreachable_external_reentry(
-    const MinicCoreLowerContext *context,
-    const MinicStatement *root_statement,
-    MinicStatementId extra_statement_id);
-
 /* The frontend still retains syntactic stores following a guaranteed
    return.  Core lower_block skips exactly these unreachable tails.  Discount
    such stores from a whole-function invariant proof, but only if there is
@@ -100,7 +93,17 @@ static bool core_program_statement_must_return(
         return false;
     }
     first = minic_c0_program_statement(program, then_block->statements[0]);
-    return first != NULL && first->kind == MINIC_STATEMENT_RETURN;
+    if (first == NULL || first->kind != MINIC_STATEMENT_RETURN)
+        return false;
+    /* The common one-statement IF (with no ELSE) cannot have an inner
+     * entry after its return, so avoid an unnecessary whole-function query. */
+    if (then_block->statement_count == 1U &&
+        statement->else_block == MINIC_BLOCK_INVALID)
+        return true;
+    /* Labels addressed by GNU computed goto and case/default dispatch
+     * also bypass this RETURN. The general dead-tail oracle deliberately
+     * checks weaker conditions, so ask for the strong proof here only. */
+    return !minic_core_lower_return_proof_has_reentry(context, statement);
 }
 
 static bool core_program_stmt_is_dead_after_return(

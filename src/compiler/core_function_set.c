@@ -34,6 +34,7 @@ void minic_core_function_set_initialize(MinicCoreFunctionSet *set) {
     set->statuses = NULL;
     set->attempted = NULL;
     set->function_count = 0U;
+    (void)memset(&set->variants, 0, sizeof(set->variants));
     set->type_context = NULL;
     set->type_importer = NULL;
     minic_core_module_initialize(&set->module);
@@ -53,6 +54,7 @@ void minic_core_function_set_destroy(MinicCoreFunctionSet *set) {
     free(set->functions);
     free(set->statuses);
     free(set->attempted);
+    minic_inline_variant_index_destroy(&set->variants);
     minic_core_module_destroy(&set->module);
     if (set->type_importer != NULL) {
         minic_core_type_importer_destroy(set->type_importer);
@@ -97,7 +99,8 @@ static void minic_core_set_lower_one(const MinicC0Program *program,
     }
     minic_core_source_builder_initialize(&source_builder);
     set->statuses[function_index] =
-        minic_core_lower_function_with_index(&body, target, &source_builder, index);
+        minic_core_lower_function_with_index(
+            &body, target, &source_builder, index, &set->variants);
     if (set->statuses[function_index] == MINIC_CORE_LOWER_OK &&
         (!minic_core_function_snapshot_types(
             &source_builder, set->type_context,
@@ -129,6 +132,7 @@ static void minic_core_set_lower_one(const MinicC0Program *program,
  * lowerings recorded an error status; the Compiler validates those separately. */
 bool minic_prepare_core_function_set(const MinicC0Program *program,
                                             const MinicTargetInvocation *target,
+                                            const MinicInlineCallPlan *call_plan,
                                             MinicCoreFunctionSet *output) {
     MinicCoreFunctionSet set;
     MinicCoreTypeImporter *importer;
@@ -137,6 +141,7 @@ bool minic_prepare_core_function_set(const MinicC0Program *program,
     size_t function_index;
 
     if (program == NULL || target == NULL || output == NULL ||
+        call_plan == NULL || call_plan->program != program ||
         program->function_count > SIZE_MAX / sizeof(*set.functions) ||
         program->function_count > SIZE_MAX / sizeof(*set.statuses)) {
         return false;
@@ -181,6 +186,14 @@ bool minic_prepare_core_function_set(const MinicC0Program *program,
         return false;
     }
     if (!minic_core_module_function_name_index_build(&set.module, &names)) {
+        minic_core_function_set_destroy(&set);
+        return false;
+    }
+    /* Publish the SAME canonical source->clone identities maintained by
+     * all three producer passes. No second O(all FunctionId) scan is allowed
+     * on the normal compiler path; both normal and late Core share the CSR. */
+    if (!minic_inline_variant_index_publish(call_plan, &set.variants)) {
+        minic_core_module_function_name_index_destroy(&names);
         minic_core_function_set_destroy(&set);
         return false;
     }
@@ -300,8 +313,9 @@ bool minic_finalize_core_function_set_module(const MinicC0Program *program,
     if (ok)
         ok = minic_core_module_seal_source_asm_occurrences(
             &set->module, set->functions, set->function_count);
-    /* The Core module is immutable after construction. Release the last
-     * compiler-only AST importer before entering target emission. */
+    /* Source identity maps retire at Core/ModuleIR publication. No backend
+     * may borrow clone facts or C Program pointers after this boundary. */
+    minic_inline_variant_index_destroy(&set->variants);
     minic_core_type_importer_destroy(set->type_importer);
     free(set->type_importer);
     set->type_importer = NULL;

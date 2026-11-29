@@ -32,6 +32,8 @@ typedef struct MinicCoreLowerContext {
     const MinicFunction *source_function;
     const MinicTargetInvocation *target;
     MinicCoreReentryIndex *reentry_index; /* Borrowed from Core Function Set. */
+    const MinicInlineVariantIndex *variants; /* Borrowed frozen clone index. */
+    bool trace_inline_instances; /* Per-function opt-in, never getenv per CALL. */
     /* Only the source-to-Core lowering adapter owns C type ingress.  Generic
      * Core construction uses the separately named source-neutral function. */
     MinicCoreSourceBuilder *source;
@@ -186,6 +188,9 @@ bool minic_core_lower_boolean_range_expression(const MinicCoreLowerContext *,
                                                MinicExpressionId, unsigned int);
 bool minic_core_lower_unreachable_external_reentry(
     const MinicCoreLowerContext *, const MinicStatement *, MinicStatementId);
+/* Stronger read-only reentry policy solely for constant-IF RETURN proofs. */
+bool minic_core_lower_return_proof_has_reentry(
+    const MinicCoreLowerContext *, const MinicStatement *);
 
 /* Canonical source-subtree ownership set, independent of source CFG policy.
  * IF, dead-tail and dynamically prebound Core-block queries borrow the same

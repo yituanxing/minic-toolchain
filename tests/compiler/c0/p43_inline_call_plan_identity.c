@@ -92,6 +92,99 @@ static int test_call_plan(void) {
     return 0;
 }
 
+/* The Compiler/Core boundary publishes one immutable candidate list per
+ * canonical source, while dynamic calls still prove their own facts. */
+static int test_variant_index(void) {
+    MinicFunction functions[7] = {0};
+    MinicC0Program program = {0};
+    MinicInlineVariantIndex index = {0};
+    const MinicFunctionId *variants = NULL;
+    size_t count = 0U;
+    program.functions = functions;
+    program.function_count = 7U;
+    functions[2].is_integer_specialization = true;
+    functions[2].specialization_source = 1U;
+    functions[3].is_integer_specialization = true;
+    functions[3].specialization_source = 0U;
+    functions[4].is_integer_specialization = true;
+    functions[4].specialization_source = 1U;
+    functions[6].is_integer_specialization = true;
+    functions[6].specialization_source = 1U;
+    CHECK(minic_inline_variant_index_build(&program, &index), 34);
+    CHECK(!minic_inline_variant_index_build(&program, &index), 35);
+    CHECK(minic_inline_variant_index_range(&index, &program, 1U, &variants, &count), 36);
+    CHECK(count == 3U && variants[0] == 2U &&
+          variants[1] == 4U && variants[2] == 6U, 37);
+    CHECK(minic_inline_variant_index_range(&index, &program, 0U, &variants, &count), 38);
+    CHECK(count == 1U && variants[0] == 3U, 39);
+    CHECK(minic_inline_variant_index_range(&index, &program, 5U, &variants, &count), 40);
+    CHECK(count == 0U && variants == NULL, 41);
+    CHECK(!minic_inline_variant_index_range(&index, &program, 7U, &variants, &count), 42);
+    program.function_count = 6U;
+    CHECK(!minic_inline_variant_index_range(&index, &program, 1U, &variants, &count), 43);
+    program.function_count = 7U;
+    minic_inline_variant_index_destroy(&index);
+    CHECK(index.program == NULL && index.offsets == NULL &&
+          index.variants == NULL && index.function_count == 0U, 44);
+    CHECK(!minic_inline_variant_index_range(&index, &program, 1U, &variants, &count), 45);
+    functions[6].specialization_source = 7U;
+    CHECK(!minic_inline_variant_index_build(&program, &index), 46);
+    CHECK(index.program == NULL && index.offsets == NULL, 47);
+    minic_inline_variant_index_destroy(&index);
+    return 0;
+}
+
+/* Three producer passes share one append ledger; the Core catalog is
+ * frozen from exactly these IDs, without an independent global source scan. */
+static int test_producer_to_core_catalog(void) {
+    MinicFunction functions[8] = {0};
+    MinicC0Program program = {0};
+    MinicInlineCallPlan plan = {0};
+    MinicInlineVariantIndex frozen = {0};
+    MinicInlineSpecializationKey key;
+    const MinicFunctionId *ids = NULL;
+    size_t n = 0U;
+    program.functions = functions;
+    program.function_count = 3U;
+    functions[1].parameter_count = 1U;
+    CHECK(minic_inline_call_plan_initialize(&plan, &program), 48);
+    minic_inline_spec_key_clear(&key);
+    key.integer_known[0] = true;
+    key.integer_bits[0] = 41U;
+    CHECK(minic_inline_spec_find_variant(
+        &plan, &functions[1], NULL, 1U, &key,
+        MINIC_INLINE_SPEC_FACT_INTEGER, 0U) == MINIC_FUNCTION_INVALID, 49);
+    for (MinicFunctionId id = 3U; id <= 5U; ++id) {
+        MinicFunction *clone = &functions[id];
+        clone->is_integer_specialization = true;
+        clone->specialization_source = 1U;
+        clone->parameter_count = 1U;
+        clone->specialization_integer_known[0] = true;
+        clone->specialization_integer_bits[0] = (uint64_t)(40U + id - 3U);
+        program.function_count = id + 1U;
+        CHECK(minic_inline_call_plan_register_variant(&plan, 1U, id), 50);
+        CHECK(!minic_inline_call_plan_register_variant(&plan, 1U, id), 51);
+    }
+    CHECK(minic_inline_spec_find_variant(
+        &plan, &functions[1], NULL, 1U, &key,
+        MINIC_INLINE_SPEC_FACT_INTEGER, 0U) == 4U, 52);
+    CHECK(minic_inline_spec_find_variant(
+        &plan, &functions[1], NULL, 1U, &key,
+        MINIC_INLINE_SPEC_FACT_INTEGER, 5U) == MINIC_FUNCTION_INVALID, 53);
+    CHECK(minic_inline_variant_index_publish(&plan, &frozen), 54);
+    CHECK(!minic_inline_variant_index_publish(&plan, &frozen), 55);
+    minic_inline_call_plan_destroy(&plan);
+    CHECK(minic_inline_variant_index_range(
+        &frozen, &program, 1U, &ids, &n), 56);
+    CHECK(n == 3U && ids[0] == 3U && ids[1] == 4U && ids[2] == 5U, 57);
+    CHECK(minic_inline_variant_index_range(
+        &frozen, &program, 2U, &ids, &n), 58);
+    CHECK(n == 0U && ids == NULL, 59);
+    minic_inline_variant_index_destroy(&frozen);
+    CHECK(frozen.program == NULL && frozen.offsets == NULL, 60);
+    return 0;
+}
+
 /* An unrelated longer ASM symbol must not retain an inline function.
  * The source symbol probe and the sealed Core output share this rule. */
 static int test_opaque_asm_symbol_identity(void) {
@@ -125,10 +218,12 @@ static int test_opaque_asm_symbol_identity(void) {
 int main(void) {
     int result = test_call_plan();
     if (result == 0) result = test_opaque_asm_symbol_identity();
+    if (result == 0) result = test_variant_index();
+    if (result == 0) result = test_producer_to_core_catalog();
     if (result != 0) {
         fprintf(stderr, "P43_INLINE_CALL_PLAN_IDENTITY=FAIL test=%d\n", result);
         return result;
     }
-    puts("P43_INLINE_CALL_PLAN_IDENTITY=PASS canonical_source=PASS clone_appends=PASS asm_token_identity=PASS");
+    puts("P43_INLINE_CALL_PLAN_IDENTITY=PASS canonical_source=PASS clone_appends=PASS asm_token_identity=PASS variant_index=PASS producer_to_core=PASS");
     return 0;
 }

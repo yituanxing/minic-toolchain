@@ -554,13 +554,11 @@ static bool minic_inline_symbolic_argument_expression(
     return false;
 }
 
-/* An integer-only pass may decline a clone for a currently dead inline
- * helper, while a later symbolic call site makes that helper reachable.
- * A helper with a GNU `i` operand still needs ALL integer and symbolic
- * entry facts in one candidate. Derive the literal/stable integer facts
- * again here rather than treating the earlier pass's optional CALL plan as
- * the only source of truth. The Core callsite selector independently proves
- * every candidate fact before choosing a clone. */
+/* An integer-only pass may decline an initially dead helper, while a
+ * later symbolic call makes it live. Close ONLY provable integer facts;
+ * a symbolic clone is allowed to retain unrelated runtime integer formals.
+ * Actual GNU immediate operands are validated at their real Core use site
+ * and cannot be inferred from the function's parameter type alone. */
 static void minic_inline_symbolic_close_integer_arguments(
     const MinicC0Program *program, const MinicTargetInvocation *target,
     const MinicFunction *source, const MinicFunction *caller,
@@ -584,22 +582,6 @@ static void minic_inline_symbolic_close_integer_arguments(
         key->integer_known[i] = true;
         key->integer_bits[i] = value.bits;
     }
-}
-
-static bool minic_inline_symbolic_integer_inputs_are_closed(
-    const MinicFunction *source,
-    const bool *integer_known) {
-    size_t i;
-
-    if (source == NULL || integer_known == NULL) {
-        return false;
-    }
-    for (i = 0U; i < source->parameter_count; ++i) {
-        if (minic_type_is_integer(source->parameter_types[i]) && !integer_known[i]) {
-            return false;
-        }
-    }
-    return true;
 }
 
 bool minic_specialize_inline_symbolic_calls(
@@ -671,14 +653,8 @@ bool minic_specialize_inline_symbolic_calls(
         }
         minic_inline_symbolic_close_integer_arguments(
             program, target, &source, caller, NULL, 0U, call, &key);
-        /* Do not manufacture a half-specialized variant for a helper whose
-         * integer parameters are still runtime values.  GNU immediate-only
-         * asm inside helpers such as arch_static_branch requires both the
-         * symbolic key and the branch integer to be closed before Core lower. */
-        if (!minic_inline_symbolic_integer_inputs_are_closed(
-                &source, key.integer_known)) {
-            continue;
-        }
+        /* A dynamic integer formal is legal unless an actual operation
+         * requires an immediate; Core owns that per-use check. */
         for (i = 0U; i < source.parameter_count; ++i) {
             MinicExpressionId argument_id = minic_c0_call_argument(call, i);
             if (!minic_type_is_pointer(source.parameter_types[i]) ||
@@ -698,12 +674,12 @@ bool minic_specialize_inline_symbolic_calls(
             continue;
         }
         variant_id = minic_inline_spec_find_variant(
-            program, &source, caller, source_id, &key,
+            call_plan, &source, caller, source_id, &key,
             MINIC_INLINE_SPEC_FACT_INTEGER | MINIC_INLINE_SPEC_FACT_SYMBOLIC, 0U);
         if (variant_id == MINIC_FUNCTION_INVALID) {
             if (program->function_count >= SIZE_MAX - 1U ||
                 !minic_inline_spec_add_variant(
-                    program, source_id, caller, &key,
+                    program, call_plan, source_id, caller, &key,
                     MINIC_INLINE_SPEC_FACT_INTEGER | MINIC_INLINE_SPEC_FACT_SYMBOLIC,
                     program->function_count, &variant_id)) {
                 minic_inline_initial_owners_destroy(&initial_owners);
@@ -775,11 +751,8 @@ bool minic_specialize_inline_symbolic_calls(
                 minic_inline_symbolic_close_integer_arguments(
                     program, target, &source, &caller, stable_locals,
                     stable_local_count, nested, &key);
-                if (!needs_section_clone &&
-                    !minic_inline_symbolic_integer_inputs_are_closed(
-                        &source, key.integer_known)) {
-                    continue;
-                }
+                /* Do not discard a valid pointer specialization solely
+                 * because another integer formal remains dynamic. */
                 for (i = 0U; i < source.parameter_count; ++i) {
                     MinicExpressionId resolved_expression;
                     bool argument_used_caller_fact = false;
@@ -813,13 +786,13 @@ bool minic_specialize_inline_symbolic_calls(
                     continue;
                 }
                 variant_id = minic_inline_spec_find_variant(
-                    program, &source, &caller, source_id, &key,
+                    call_plan, &source, &caller, source_id, &key,
                     MINIC_INLINE_SPEC_FACT_INTEGER |
                         MINIC_INLINE_SPEC_FACT_SYMBOLIC,
                     0U);
                 if (variant_id == MINIC_FUNCTION_INVALID) {
                     if (!minic_inline_spec_add_variant(
-                            program, source_id, &caller, &key,
+                            program, call_plan, source_id, &caller, &key,
                             MINIC_INLINE_SPEC_FACT_INTEGER | MINIC_INLINE_SPEC_FACT_SYMBOLIC,
                             program->function_count, &variant_id)) {
                         minic_inline_call_worklist_destroy(&worklist);

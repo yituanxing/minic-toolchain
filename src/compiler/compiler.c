@@ -349,13 +349,13 @@ int minic_compile_preprocessed_file_for_target(const char *input_path,
                              "cannot specialize inline boolean range call sites");
         success = false;
     }
-    /* The source AST is never retargeted; the plan belongs exclusively to
-     * variant discovery and is intentionally invisible to Core lowering. */
-    minic_inline_call_plan_destroy(&inline_call_plan);
+    /* The source AST is never retargeted. The discovery plan stays alive
+     * only until its owned clone catalog is published to immutable Core. */
     if (success) {
         minic_bootstrap_trace_stage(input_path, "core-set", "begin", program.function_count);
     }
-    if (success && !minic_prepare_core_function_set(&program, invocation, &core_set)) {
+    if (success && !minic_prepare_core_function_set(
+            &program, invocation, &inline_call_plan, &core_set)) {
         minic_set_diagnostic(
             diagnostic, input_path, 1U, 1U, "cannot retain Core IR lowering results");
         success = false;
@@ -363,6 +363,9 @@ int minic_compile_preprocessed_file_for_target(const char *input_path,
     minic_bootstrap_trace_stage(input_path, "core-set",
                                 success ? "end-ok" : "end-fail",
                                 program.function_count);
+    /* A published CoreSet alone owns the frozen catalog. Producer caches
+     * must disappear before reachability closure and backend emission. */
+    minic_inline_call_plan_destroy(&inline_call_plan);
     /* Core/ModuleIR owns symbol reachability. If the closure reaches a C
      * function deferred by the source-only emission hint, the compiler
      * completes its normal sealed Core ingress and closes again until the

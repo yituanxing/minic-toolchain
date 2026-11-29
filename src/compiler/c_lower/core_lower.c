@@ -1047,7 +1047,8 @@ bool core_source_subtree_membership_from_statement(
  * The weak static policy is intentionally not IF's stronger CASE/&&label gate. */
 static bool core_unreachable_statement_may_reenter(
     const MinicCoreLowerContext *context, const MinicStatement *root,
-    MinicStatementId extra_statement_id, bool inspect_bound_core_blocks) {
+    MinicStatementId extra_statement_id, bool inspect_bound_core_blocks,
+    unsigned int checks) {
     CoreSourceSubtreeMembership membership = {0};
     const MinicC0Program *program;
     bool unsafe;
@@ -1059,7 +1060,7 @@ static bool core_unreachable_statement_may_reenter(
         const MinicCoreReentryQuery query = {
             .membership = membership.statements,
             .label_id = MINIC_STATEMENT_INVALID,
-            .checks = MINIC_CORE_REENTRY_CHECK_EXTERNAL_JUMP,
+            .checks = checks,
             .purpose = MINIC_CORE_REENTRY_PURPOSE_UNREACHABLE_TAIL
         };
         unsafe = minic_core_reentry_query(
@@ -1089,7 +1090,21 @@ bool minic_core_lower_unreachable_external_reentry(
     const MinicCoreLowerContext *context, const MinicStatement *root,
     MinicStatementId extra_statement_id) {
     return core_unreachable_statement_may_reenter(
-        context, root, extra_statement_id, false);
+        context, root, extra_statement_id, false,
+        MINIC_CORE_REENTRY_CHECK_EXTERNAL_JUMP);
+}
+
+/* A constant-IF first RETURN is not a whole-source termination proof when
+ * case/default dispatch, an address-taken label, or a source goto may enter
+ * somewhere later in its subtree. Reuse the one reentry-index authority
+ * without strengthening ordinary dead-tail emission policy. */
+bool minic_core_lower_return_proof_has_reentry(
+    const MinicCoreLowerContext *context, const MinicStatement *root) {
+    return core_unreachable_statement_may_reenter(
+        context, root, MINIC_STATEMENT_INVALID, false,
+        MINIC_CORE_REENTRY_CHECK_EXTERNAL_JUMP |
+        MINIC_CORE_REENTRY_CHECK_LABEL_ADDRESS |
+        MINIC_CORE_REENTRY_CHECK_CASE_DISPATCH);
 }
 
 /* M144_UNREFERENCED_LOOP_LABEL_METADATA_OWNER: parser loop normalization can
@@ -1195,7 +1210,8 @@ minic_core_lower_internal_lower_block(MinicCoreLowerContext *context, const Mini
                 if (minic_core_loop_internal_while_label_pair(statement, unreachable_loop)) {
                     if (core_unreachable_statement_may_reenter(
                             context, unreachable_loop,
-                            source_block->statements[statement_index], true)) {
+                            source_block->statements[statement_index], true,
+                            MINIC_CORE_REENTRY_CHECK_EXTERNAL_JUMP)) {
                         MinicCoreBlockId detached_preheader;
 
                         /* A source goto may legally target a user label inside
@@ -1227,7 +1243,8 @@ minic_core_lower_internal_lower_block(MinicCoreLowerContext *context, const Mini
             }
             if (statement->kind == MINIC_STATEMENT_WHILE &&
                 core_unreachable_statement_may_reenter(
-                    context, statement, MINIC_STATEMENT_INVALID, true)) {
+                    context, statement, MINIC_STATEMENT_INVALID, true,
+                    MINIC_CORE_REENTRY_CHECK_EXTERNAL_JUMP)) {
                 MinicCoreBlockId detached_preheader;
 
                 if (!minic_core_function_add_block(
@@ -1514,7 +1531,8 @@ minic_core_lower_internal_lower_block(MinicCoreLowerContext *context, const Mini
 MinicCoreLowerStatus minic_core_lower_function_with_index(const MinicFunctionBodyView *body,
                                                const MinicTargetInvocation *target,
                                                MinicCoreSourceBuilder *output,
-                                               MinicCoreReentryIndex *reentry_index) {
+                                               MinicCoreReentryIndex *reentry_index,
+                                               const MinicInlineVariantIndex *variants) {
     const MinicFunction *source_function;
     const MinicBlock *source_block;
     MinicCoreSourceBuilder lowered;
@@ -1528,7 +1546,9 @@ MinicCoreLowerStatus minic_core_lower_function_with_index(const MinicFunctionBod
     size_t statement_index;
     bool terminated;
 
-    if (body == NULL || body->program == NULL || target == NULL || output == NULL) {
+    if (body == NULL || body->program == NULL || target == NULL || output == NULL ||
+        variants == NULL || variants->program != body->program ||
+        variants->function_count != body->program->function_count) {
         return MINIC_CORE_LOWER_ERROR;
     }
     source_function = minic_c0_function_body_function(body);
@@ -1617,6 +1637,8 @@ MinicCoreLowerStatus minic_core_lower_function_with_index(const MinicFunctionBod
     context.source_function = source_function;
     context.target = target;
     context.reentry_index = reentry_index;
+    context.variants = variants;
+    context.trace_inline_instances = getenv("MINIC_INLINE_INSTANCE_TRACE") != NULL;
     context.source = &lowered;
     context.function = &lowered.core;
     context.block_id = block_id;
@@ -1664,5 +1686,13 @@ MinicCoreLowerStatus minic_core_lower_function_with_index(const MinicFunctionBod
 MinicCoreLowerStatus minic_core_lower_function(const MinicFunctionBodyView *body,
                                                const MinicTargetInvocation *target,
                                                MinicCoreSourceBuilder *output) {
-    return minic_core_lower_function_with_index(body, target, output, NULL);
+    MinicInlineVariantIndex variants = {0};
+    MinicCoreLowerStatus status;
+    if (body == NULL || body->program == NULL ||
+        !minic_inline_variant_index_build(body->program, &variants))
+        return MINIC_CORE_LOWER_ERROR;
+    status = minic_core_lower_function_with_index(
+        body, target, output, NULL, &variants);
+    minic_inline_variant_index_destroy(&variants);
+    return status;
 }

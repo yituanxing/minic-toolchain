@@ -36,34 +36,53 @@
 
 ## 3. 当前真实生产管线
 
+> **2026-11-29 的生产路径（以本分支源码为准）。** 本节替换了旧
+> `prune_inline → prune_static → prune_inline` 与“Source AST 活到
+> backend”的历史流程，不能继续据旧图谱推导当前调用关系。
+
 ```mermaid
 flowchart TD
-  D["Driver / Invocation Target"] --> P["Parser + Sema：Program AST"]
-  P --> N["AST Verify + Ownership + Normalize"]
-  N --> I["Inline 专项特化与引用关系"]
-  I --> C["CoreSet：各函数 Core IR"]
-  C --> R["Core 可达性 + 状态验证 + Layout"]
-  R --> T["Target：ABI Plan + ISA Emission"]
-  T --> O["私有临时 .s → finalize → rename"]
+    A["Driver / invocation Target"] --> B["Parse / AST verify / normalize"]
+    B --> C["Initialize transient per-source clone identity ledger"]
+    C --> D["Integer → Symbolic → Boolean passes append clone identities once"]
+    D --> E["Publish same ledger as immutable source → clone CSR index"]
+    E --> F["Destroy transient plan; initial C → Core lowering"]
+    F --> G["Core / ModuleIR reachability closure"]
+    G --> H["Lower newly-live deferred functions; repeat closure"]
+    H --> I["Validate Core statuses and Target layout"]
+    I --> J["Materialize and seal ModuleIR payloads"]
+    J --> K["Destroy AST / source buffer / clone index"]
+    K --> L["Target-owned ABI + instruction selection → verified MachineIR"]
+    L --> M["GNU assembly output transaction / rename"]
 ```
 
-完整源码顺序以 `src/compiler/compiler.c:236–422` 为准：
+`src/compiler/compiler.c:236–434` 和
+`src/compiler/core_function_set.c` 是当前实现依据：
 
-| 次序 | 生产调用 | 读取 | 写入 / 返回 | 成功后的下游约束 |
-| --- | --- | --- | --- | --- |
-| 0 | `minic_read_file` | `.i` 路径 | heap-owned `MinicSourceBuffer.data` | Parser 在读取结束前借用该输入；最外层统一 `free`。 |
-| 1 | `minic_parse_c0_program_for_target` | source、invocation Target | `MinicC0Program` 的 AST、类型、名字、全局/函数实体 | Parser 私有 scope/tag/enum/cache 与 Program 长寿命 arena 分别析构。 |
-| 2 | `minic_c0_program_verify_target_detailed(PARSED)`、`minic_c0_program_validate_function_body_ownership` | Program | 无预期语义修改；临时验证索引 | 检查结构、类型及跨函数 Body 所有权；FunctionBody 的只读 visitor 对 overflow CALL 参数尚有同值写回（MC-030），因此不是严格物理只读。 |
-| 3 | `minic_c0_program_normalize_casts` | 原 AST | 新表达式 arena + ExpressionId 重映射后提交 | 再次验证 NORMALIZED AST 和 Body 所有权。 |
-| 4 | `minic_c0_program_recompute_inline_emission_references`、三个 `minic_specialize_inline_*`、`minic_finalize_inline_integer_specialization_references` | Program、Target | 追加 clone/Expression、更新 CALL 特化与 `is_referenced` | **有意仍修改共享 Program**；调用实例特化错误集中在这里，见 MC-001/006/007/008。 |
-| 5 | `minic_prepare_core_function_set` | 特化完成后的 Program、Target | 为每个 `FunctionId` 预留 CoreFunction/status 槽，构建 reentry index，按 FunctionBody 降级 | `CoreSet.functions[i]` 与 `Program.functions[i]` 的对应关系由构造协议保证。 |
-| 6 | `minic_prune_inline_specializations_from_core` → `minic_prune_dead_file_scope_static_objects_from_core` → 再次 `minic_prune_inline_specializations_from_core` | Program、CoreSet、backend reachability policy | 分别收敛函数引用、死静态对象发射、由对象初始化重定位触发的函数保活 | 这是 Core 降级后的函数—全局对象—函数根闭包，不是三份相同的语义扫描；删除前须保证 ASM/alias/computed label 根。 |
-| 7 | `minic_validate_core_functions`、`minic_data_layout_validate_program` | Core statuses、Program/Target Layout | 诊断，不创建目标机器结果 | 拒绝仍然活跃的失败函数和非法大小/布局。 |
-| 8 | `minic_backend_emit_assembly` | immutable-for-emission Program/Core、Target | 分派五目标的 `.s` 发射 | Target 后端产生机器 ABI 和源 GNU ASM 的目标策略；编译端不选择指令。 |
-| 9 | `minic_program_emit_write` 及目标 finalize | Program/Core、目标回调、目标路径 | `.s.minic-XXXXXX`，成功 close/finalize 后 rename | 失败删除临时文件，之前存在的正式 `.s` 不被半成品替换。 |
-| 10 | `minic_core_function_set_destroy`、`minic_c0_program_destroy`、`free(buffer.data)` | 所有当前 TU 的 owned 状态 | 释放全部 | 即使中间失败，入口也走统一析构尾部。 |
+| 阶段 | 实际所有权与变更 | 不变量 |
+| --- | --- | --- |
+| Parse / verify / normalize | `MinicC0Program` 仍由 Compiler 拥有；normalize 可换表达式 arena | PARSED 与 NORMALIZED 均需通过独立结构验证 |
+| 三次 inline 特化 | `MinicInlineCallPlan` 独占 **mutable source→clone append ledger** 和临时 source ExpressionId 选择；整数／符号／布尔生产端均在创建 clone 后登记一次，按 source 桶查找，**不再按 FunctionId 全表扫描** | **原始 CALL.function_id 不改写**；动态调用仍须经 caller-local Core 事实验证；append 失败是事务失败，不能留下伪完成的索引 |
+| Canonical clone catalog | `minic_inline_variant_index_publish` **直接冻结上述生产者 ledger** 为 `MinicCoreFunctionSet.variants` 的有序 CSR source→clone 候选；普通 Compiler 路径不再调用二次 Program 全表 `index_build` | 编目后不再追加 clone；Core 依具体 caller 的 CFG 与参数事实验证候选；独立 Core API 的无计划入口才有一次性 `index_build` |
+| 初次 Core 降级 | `minic_prepare_core_function_set` 配置 TypeImporter、Module root、Core/status/attempted 槽、reentry 查询和 clone catalog | Core slot 与 FunctionId 同下标有构造与验证依据；未尝试的内部函数不是“编译失败” |
+| Core Reachability closure | `minic_complete_core_function_set_reachability` 对 sealed Core 与 Module roots 求不动点，发现新保活源函数则复用**同一个** C→Core lowering 入口补降级 | 不重启 Parser，不新建特化 clone，不恢复旧三次全 Program prune |
+| Core/Layout 验证与 ModuleIR seal | `minic_validate_core_functions`、`minic_data_layout_validate_program`、`minic_finalize_core_function_set_module` | 活跃失败函数不得进入发射；完成 Source→Core 类型快照和全局 payload/materialization |
+| 源所有权退出 | `minic_c0_program_destroy`、`free(buffer.data)` 在 backend 前发生；Source-only catalog/TypeImporter 同步退出 | 后端只能消费封闭的 Core FunctionSet + ModuleIR，**不得回读 C AST** |
+| 机器端与输出 | `minic_backend_emit_assembly_with_module` 进入各 ISA ABI/Frame/机器选择；MachineIR verify 先于序列化 | 构造机器代码与 GNU asm 序列化分离；成功的临时文件经 finalize 才替换正式路径 |
 
-**时序不变式：** 当前并不是「Parser 后 AST 永久冻结」。Normalize、Inline 和 prune 会更改 Program；只有进入单函数 CoreLower 时，AST 才按不可变源借用（它们之前的特化写入已结束）。进一步拆分阶段应先处理实际的**调用实例事实归属**，不能只按文件名划界。
+**关键架构边界：** `MinicInlineCallPlan.selected[ExpressionId]` 在发现
+期间可暂存“针对源 CALL 的候选”，但不是跨 caller 的唯一实例身份。Core
+选择器只能消费由 Compiler 统一建立的 source→clone **候选目录**，
+其实际目标仍需要当次调用点事实证明。Catalog 在 AST 发布边界释放，
+不应作为 Target/ModuleIR 的依赖。这解决了旧 Core 的每 CALL
+`for (candidate_index = 0; candidate_index < function_count; ...)` 全表
+枚举，也废止了三个 clone 生产端 `minic_inline_spec_find_variant`
+原先对全部 FunctionId 的线性查找。常量传播事实与调用点语义归属
+仍须独立差分测试；不能据结构收敛便宣称 MC-007/008/085 全部修复。
+
+旧文档的函数／对象独立三次 prune、Emitter 读 Program 等描述属于历史
+审计结论，下面的 F5–F11 缺陷记录按其记录日期看待；发现契约差异时，
+优先核对当前生产源码与唯一 MC 台账，不允许按历史架构图修改代码。
 
 ## 4. 数据所有权、身份与借用生命周期
 
@@ -76,6 +95,7 @@ flowchart TD
 | `FunctionBody` 逻辑树/图 | `Function.body_block` 作为语义根 | `function_body.c` 校验跨函数 Block/Statement/Local/ASM/cleanup 边 | Program-wide arena 是物理储存，不等于每个 Function 拥有一段连续 ExpressionId；parser-time orphan expression 合法。详见 [FunctionBody 契约](function-body-ownership-v1.md)。 |
 | Parser tags、enum、scope 等 | `MinicParser` 单独拥有的动态容器 | Tag/Enum 查找返借用指针，bind/add 会扩容 | 纯词法 probe 的浅拷贝未必有害；语义 parse 会写共享拥有型字段。历史 MC-004/005 attribute 浅拷贝确实违规，现已改为 owning Parser 解析（FIXED-UNVERIFIED）。 |
 | Core reentry index | CoreSet 生成期间创建、销毁 | 各函数 CoreLower 只借用索引；query 可更新统计器 | 原 Program 不可写；OOM 或证据不足时保守回扫，不能据不完整索引证明「无 reentry」。 |
+| `MinicInlineCallPlan.variant_*` → `MinicInlineVariantIndex` | Compiler 在特化开始时初始化源函数桶；各生产端 append 一次新 clone，`minic_prepare_core_function_set` 直接 publish 为 immutable CSR；原可变缓存销毁 | 初次 CoreLower 与 Core reachability 的晚降级共享冻结索引；ModuleIR finalization 前销毁 | Program 身份、FunctionId 追加顺序、源 owner 和候选事实均需逐一核验；**候选目录不是 CALL 执行实例，也不能替代当次 CFG 证明**。 |
 | `MinicCoreFunctionSet` | Compiler 拥有，数组槽与状态一一对应 Program 函数序号 | 各函数 Lower 成功发表 Core IR；validate/Target 借用 | `function_count` 必须相同；未定义和无需发射的函数槽仍保留。并行数组同下标**不是偶然一致**。 |
 | `MinicCoreFunction` | CoreSet 槽独占；函数 Lower 使用私有 `lowered` 构造 | Core API append/verify；Target 只借用 | Lower 成功验证后才 move 到输出；失败析构暂态且旧输出不变。**已发表 ID 稳定**；特殊 CSR `rK` 尾部消除会在严格验证后回退未发表的 Instruction/Value 计数并复用尾部 ID，不能泛称所有 Core ID 绝对单调。裸指针也不宜跨 append。 |
 | `MinicCoreFunctionPlan` | `minic_program_visit_prepared_functions` 的单函数局部变量 | 各目标函数 emitter 借用 `facts` 和 `objects` | callback 返回后立即 destroy，目标不得持有内部指针越过回调。 |
@@ -122,7 +142,7 @@ flowchart TD
 | 字面量语义精度 | `parse_floating` 为 `long double` 先 `strtod`（binary64）再扩为内部 binary128；x86 x87 发射假定源是 binary64 | **MC-041 新增 P0 GNU-NATIVE-DIFF**；有效十进制 `L` 字面量与 GCC 本机执行结果不同，单改 Parser 而不检查 x87/四目标机器消费者会引出新问题。 |
 | Record 零宽位域对齐 | `minic_data_layout_record_depth` 对所有位域同样先压缩 pack alignment，`int:0` 对齐栅栏被削弱 | **MC-042 P1 GNU-NATIVE-DIFF**：packed/pragma pack 下 GCC `offsetof/sizeof=4/5`、MiniC `1/2`；非 packed 输入正确；共享 DataLayout 可能影响其他 ISA，但仅 x86 有运行证据。 |
 | 参数列表 tag scope | prototype、definition、function-pointer 的参数类型解析在进入参数列表前未建立正确作用域 | **MC-044 P1**：有效 GNU C 的外层同名 Record/Enum 被误判 duplicate，五目标同一 `.i` `-S` 均拒绝；函数定义 body 对其参数 tag 应继续可见，需带生命周期重建。 |
-| Inline 特化预算 | 整数/布尔的 clone 数目限定为 2048/1024；耗尽时直接使整个 Compiler 失败 | **MC-043 P1 LOCAL-COMPILE-DIFF**：有效 2050 / 1025 个 distinct callsite 的 GNU 输入被错拒，阈值内正常；需要区分可选优化 budget 与真正必要静态特化。 |
+| Inline 特化预算 | 历史缺陷为 2048/1024 clone 上限导致整单元编译失败；本链式修复 PR #713 已将预算耗尽改为非致命跳过候选 | 2050 个调用点 GNU/MiniC 原生回归已通过；仍需对需要强制静态立即数的特化路径做独立验收，完整问题状态以唯一 MC 台账为准。 |
 | Runtime 范围初始化 | evaluate-once helper 借 Expression 指针、追加新 expression 后继续读 span | **MC-035 P0 已证 ASan UAF**：合法 GNU range initializer 在 Expression arena 容量边界触发。 |
 | Runtime 嵌套数组 | borrowed ArrayType 跨递归解析，子 `sizeof(int[N])` 触发同一 arena 扩容 | **MC-039 P0 已证 ASan UAF**：14 个前置 ArrayType 触发扩容，第二个子数组读取旧地址。 |
 | 匿名字段位置初始化 | promoted MEMBER leaf 的 field index 被误用作 outermost field 游标 | **MC-038 已证 x86 `-S` 合法 GNU C 错拒**；`.b=2,3` 失败，显式 `.c=3` 正常。 |
