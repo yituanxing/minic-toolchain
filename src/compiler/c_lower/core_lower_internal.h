@@ -32,6 +32,7 @@ typedef struct MinicCoreLowerContext {
     const MinicFunction *source_function;
     const MinicTargetInvocation *target;
     MinicCoreReentryIndex *reentry_index; /* Borrowed from Core Function Set. */
+    const MinicInlineVariantIndex *variants; /* Borrowed frozen clone index. */
     /* Only the source-to-Core lowering adapter owns C type ingress.  Generic
      * Core construction uses the separately named source-neutral function. */
     MinicCoreSourceBuilder *source;
