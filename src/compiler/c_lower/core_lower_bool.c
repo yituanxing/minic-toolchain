@@ -100,7 +100,14 @@ static bool core_program_statement_must_return(
         return false;
     }
     first = minic_c0_program_statement(program, then_block->statements[0]);
-    return first != NULL && first->kind == MINIC_STATEMENT_RETURN;
+    if (first == NULL || first->kind != MINIC_STATEMENT_RETURN)
+        return false;
+    /* A goto/asm-goto may enter the then body after this return.
+     * The following statements are then reachable even with a constant
+     * IF condition. Discharge the canonical subtree reentry proof before
+     * discounting their writes from the zero-only Boolean invariant. */
+    return !minic_core_lower_unreachable_external_reentry(
+        context, statement, MINIC_STATEMENT_INVALID);
 }
 
 static bool core_program_stmt_is_dead_after_return(

@@ -642,26 +642,10 @@ bool minic_specialize_inline_integer_calls(MinicC0Program *program,
                  specialization_count >= MINIC_INLINE_INTEGER_SPECIALIZATION_LIMIT)) {
                 continue;
             }
-            if (specialization_count >= MINIC_INLINE_INTEGER_SPECIALIZATION_LIMIT &&
-                unresolved_constant_query) {
-                /* Optional candidate-only guard; a missed optimization is
-                 * never permission to reject otherwise valid C input. */
-                continue;
-            }
             if (specialization_count >= MINIC_INLINE_INTEGER_SPECIALIZATION_LIMIT) {
-                /* FIXME(MC-043): this is an optimization budget, but the
-                 * current caller treats exhaustion as a fatal TU error even
-                 * when the original unspecialized call has valid semantics. */
-                (void)fprintf(stderr,
-                              "MINIC_INLINE_INTEGER_SPECIALIZATION_LIMIT_HIT count=%zu limit=%u functions=%zu source=%zu\n",
-                              specialization_count,
-                              (unsigned int)MINIC_INLINE_INTEGER_SPECIALIZATION_LIMIT,
-                              program->function_count,
-                              (size_t)source_id);
-                minic_core_reentry_index_destroy(pure_guard_reentry_index);
-                free(static_blocked_sources);
-                minic_inline_initial_owners_destroy(&initial_owners);
-                return false;
+                /* Optional clone limits cannot reject otherwise valid C.
+                 * Leave this CALL unspecialized and retain its source owner. */
+                continue;
             }
             if (!minic_inline_spec_add_variant(
                     program, source_id, caller, &key, MINIC_INLINE_SPEC_FACT_INTEGER,
@@ -817,16 +801,8 @@ bool minic_specialize_inline_integer_calls(MinicC0Program *program,
                     original_function_count);
                 if (refined_id == MINIC_FUNCTION_INVALID) {
                     if (specialization_count >= MINIC_INLINE_INTEGER_SPECIALIZATION_LIMIT) {
-                        (void)fprintf(stderr,
-                                      "MINIC_INLINE_INTEGER_SPECIALIZATION_TRANSITIVE_LIMIT_HIT count=%zu limit=%u functions=%zu source=%zu\n",
-                                      specialization_count,
-                                      (unsigned int)MINIC_INLINE_INTEGER_SPECIALIZATION_LIMIT,
-                                      program->function_count,
-                                      (size_t)nested_source_id);
-                        minic_inline_call_worklist_destroy(&calls);
-                        free(stable_parameter_locals);
-                        minic_core_reentry_index_destroy(pure_guard_reentry_index);
-                        return false;
+                        /* Transitive clone discovery is optional as well. */
+                        continue;
                     }
                     if (!minic_inline_spec_add_variant(
                             program, nested_source_id, &caller, &nested_key,

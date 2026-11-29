@@ -499,11 +499,11 @@ static bool minic_specialize_inline_boolean_range_calls_for_pass(
             program, &source, caller, source_id, &key,
             MINIC_INLINE_SPEC_FACT_ALL, 0U);
         if (variant_id == MINIC_FUNCTION_INVALID) {
-            /* FIXME(MC-043): exhausting a speculative clone budget also
-             * aborts ordinary legal C call sites here. The transitive
-             * quota path below has the same failure contract. */
-            if (direct_clone_count + transitive_clone_count >= 1024U ||
-                !minic_inline_spec_add_variant(
+            if (direct_clone_count + transitive_clone_count >= 1024U) {
+                /* An optional Boolean-range clone cannot limit legal C. */
+                continue;
+            }
+            if (!minic_inline_spec_add_variant(
                     program, source_id, caller, &key, MINIC_INLINE_SPEC_FACT_ALL,
                     program->function_count, &variant_id)) {
                 minic_inline_initial_owners_destroy(&initial_owners);
@@ -622,8 +622,11 @@ static bool minic_specialize_inline_boolean_range_calls_for_pass(
                     program, &source, &caller, source_id, &key,
                     MINIC_INLINE_SPEC_FACT_ALL, 0U);
                 if (variant_id == MINIC_FUNCTION_INVALID) {
-                    if (direct_clone_count + transitive_clone_count >= 1024U ||
-                        !minic_inline_spec_add_variant(
+                    if (direct_clone_count + transitive_clone_count >= 1024U) {
+                        /* Preserve the ordinary nested CALL on exhaustion. */
+                        continue;
+                    }
+                    if (!minic_inline_spec_add_variant(
                             program, source_id, &caller, &key, MINIC_INLINE_SPEC_FACT_ALL,
                             program->function_count, &variant_id)) {
                         minic_inline_call_worklist_destroy(&worklist);
