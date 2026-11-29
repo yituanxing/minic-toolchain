@@ -3,6 +3,7 @@
 #include "core/core_ir.h"
 #include "core/module_ir.h"
 #include "compiler/c_lower/core_lower.h"
+#include "compiler/inline_specialize_common.h"
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -16,6 +17,9 @@ typedef struct MinicCoreFunctionSet {
      * closure may discover a newly live body after inline specialization. */
     bool *attempted;
     size_t function_count;
+    /* Canonical immutable source->clone candidate index for every initial
+     * and late Core lowering of this translation unit. Never reaches target. */
+    MinicInlineVariantIndex variants;
     /* One type arena per translation unit. Heap storage keeps the address
      * stable while the function set is transactionally moved to its caller. */
     MinicCoreTypeContext *type_context;
