@@ -57,15 +57,6 @@ static bool core_bool_has_entry_zero_initializer(
     return false;
 }
 
-/* Core lower_block owns the canonical external goto/asm-goto reentry
-   oracle.  It is defined later in this translation unit. */
-bool minic_core_lower_unreachable_external_reentry(
-    const MinicCoreLowerContext *context,
-    const MinicStatement *root_statement,
-    MinicStatementId extra_statement_id);
-bool minic_core_lower_return_proof_has_reentry(
-    const MinicCoreLowerContext *context, const MinicStatement *root_statement);
-
 /* The frontend still retains syntactic stores following a guaranteed
    return.  Core lower_block skips exactly these unreachable tails.  Discount
    such stores from a whole-function invariant proof, but only if there is

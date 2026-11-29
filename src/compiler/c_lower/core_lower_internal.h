@@ -186,6 +186,9 @@ bool minic_core_lower_boolean_range_expression(const MinicCoreLowerContext *,
                                                MinicExpressionId, unsigned int);
 bool minic_core_lower_unreachable_external_reentry(
     const MinicCoreLowerContext *, const MinicStatement *, MinicStatementId);
+/* Stronger read-only reentry policy solely for constant-IF RETURN proofs. */
+bool minic_core_lower_return_proof_has_reentry(
+    const MinicCoreLowerContext *, const MinicStatement *);
 
 /* Canonical source-subtree ownership set, independent of source CFG policy.
  * IF, dead-tail and dynamically prebound Core-block queries borrow the same
