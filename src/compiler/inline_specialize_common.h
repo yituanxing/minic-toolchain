@@ -24,6 +24,22 @@ enum {
     MINIC_INLINE_SPEC_FACT_ALL = 7U
 };
 
+/* Immutable post-specialization handoff: canonical source FunctionId ->
+ * sorted clone FunctionIds. A shared source CALL can have different targets
+ * in different caller instances; Core must still prove callsite facts. */
+typedef struct MinicInlineVariantIndex {
+    const MinicC0Program *program;
+    size_t function_count;
+    size_t *offsets; /* CSR function_count + 1 */
+    MinicFunctionId *variants; /* sorted FunctionId within each source */
+} MinicInlineVariantIndex;
+bool minic_inline_variant_index_build(
+    const MinicC0Program *, MinicInlineVariantIndex *);
+bool minic_inline_variant_index_range(
+    const MinicInlineVariantIndex *, const MinicC0Program *,
+    MinicFunctionId, const MinicFunctionId **, size_t *);
+void minic_inline_variant_index_destroy(MinicInlineVariantIndex *);
+
 /* Source-only opaque GNU asm reachability/clone eligibility. */
 bool minic_inline_source_has_opaque_asm_reference(
     const MinicC0Program *program, const MinicFunction *source);
