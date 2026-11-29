@@ -35,6 +35,92 @@ bool minic_inline_source_has_opaque_asm_reference(
         program, source->name, source->name_length);
 }
 
+/* The only immutable post-discovery source-to-clone catalog.
+ * This is not a shared ExpressionId to chosen callee map: Core retains
+ * the complete caller-specific argument fact proof before selecting. */
+bool minic_inline_variant_index_build(
+    const MinicC0Program *program, MinicInlineVariantIndex *index) {
+    size_t count, i, *offsets = NULL, *cursors = NULL;
+    MinicFunctionId *variants = NULL;
+    if (program == NULL || index == NULL || index->program != NULL ||
+        index->offsets != NULL || index->variants != NULL ||
+        index->function_count != 0U ||
+        (program->function_count != 0U && program->functions == NULL))
+        return false;
+    count = program->function_count;
+    if (count == SIZE_MAX ||
+        count + 1U > SIZE_MAX / sizeof(*offsets) ||
+        count > SIZE_MAX / sizeof(*cursors))
+        return false;
+    offsets = (size_t *)calloc(count + 1U, sizeof(*offsets));
+    if (offsets == NULL) return false;
+    for (i = 0U; i < count; ++i) {
+        const MinicFunction *fn = &program->functions[i];
+        MinicFunctionId source = fn->specialization_source;
+        if (!fn->is_integer_specialization) continue;
+        if (source >= count || source == i ||
+            program->functions[source].is_integer_specialization ||
+            offsets[source + 1U] == SIZE_MAX)
+            goto failed;
+        ++offsets[source + 1U];
+    }
+    for (i = 1U; i <= count; ++i) {
+        if (offsets[i] > SIZE_MAX - offsets[i - 1U]) goto failed;
+        offsets[i] += offsets[i - 1U];
+    }
+    if (offsets[count] > SIZE_MAX / sizeof(*variants)) goto failed;
+    if (offsets[count] != 0U) {
+        variants = (MinicFunctionId *)malloc(offsets[count] * sizeof(*variants));
+        if (variants == NULL) goto failed;
+    }
+    if (count != 0U) {
+        cursors = (size_t *)malloc(count * sizeof(*cursors));
+        if (cursors == NULL) goto failed;
+        (void)memcpy(cursors, offsets, count * sizeof(*cursors));
+    }
+    for (i = 0U; i < count; ++i) {
+        const MinicFunction *fn = &program->functions[i];
+        if (fn->is_integer_specialization)
+            variants[cursors[fn->specialization_source]++] = (MinicFunctionId)i;
+    }
+    free(cursors);
+    index->program = program;
+    index->function_count = count;
+    index->offsets = offsets;
+    index->variants = variants;
+    return true;
+failed:
+    free(cursors);
+    free(variants);
+    free(offsets);
+    return false;
+}
+
+bool minic_inline_variant_index_range(
+    const MinicInlineVariantIndex *index, const MinicC0Program *program,
+    MinicFunctionId source_id, const MinicFunctionId **variants,
+    size_t *count) {
+    size_t first, last;
+    if (index == NULL || program == NULL || variants == NULL || count == NULL ||
+        index->program != program ||
+        index->function_count != program->function_count ||
+        index->offsets == NULL || source_id >= index->function_count)
+        return false;
+    first = index->offsets[source_id];
+    last = index->offsets[source_id + 1U];
+    if (last < first || (last != first && index->variants == NULL)) return false;
+    *variants = last == first ? NULL : &index->variants[first];
+    *count = last - first;
+    return true;
+}
+
+void minic_inline_variant_index_destroy(MinicInlineVariantIndex *index) {
+    if (index == NULL) return;
+    free(index->offsets);
+    free(index->variants);
+    (void)memset(index, 0, sizeof(*index));
+}
+
 bool minic_inline_call_plan_initialize(
     MinicInlineCallPlan *plan, const MinicC0Program *program) {
     if (plan == NULL || program == NULL || plan->program != NULL ||
