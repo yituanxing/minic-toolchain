@@ -1531,7 +1531,8 @@ minic_core_lower_internal_lower_block(MinicCoreLowerContext *context, const Mini
 MinicCoreLowerStatus minic_core_lower_function_with_index(const MinicFunctionBodyView *body,
                                                const MinicTargetInvocation *target,
                                                MinicCoreSourceBuilder *output,
-                                               MinicCoreReentryIndex *reentry_index) {
+                                               MinicCoreReentryIndex *reentry_index,
+                                               const MinicInlineVariantIndex *variants) {
     const MinicFunction *source_function;
     const MinicBlock *source_block;
     MinicCoreSourceBuilder lowered;
@@ -1545,7 +1546,9 @@ MinicCoreLowerStatus minic_core_lower_function_with_index(const MinicFunctionBod
     size_t statement_index;
     bool terminated;
 
-    if (body == NULL || body->program == NULL || target == NULL || output == NULL) {
+    if (body == NULL || body->program == NULL || target == NULL || output == NULL ||
+        variants == NULL || variants->program != body->program ||
+        variants->function_count != body->program->function_count) {
         return MINIC_CORE_LOWER_ERROR;
     }
     source_function = minic_c0_function_body_function(body);
@@ -1634,6 +1637,7 @@ MinicCoreLowerStatus minic_core_lower_function_with_index(const MinicFunctionBod
     context.source_function = source_function;
     context.target = target;
     context.reentry_index = reentry_index;
+    context.variants = variants;
     context.source = &lowered;
     context.function = &lowered.core;
     context.block_id = block_id;
@@ -1681,5 +1685,13 @@ MinicCoreLowerStatus minic_core_lower_function_with_index(const MinicFunctionBod
 MinicCoreLowerStatus minic_core_lower_function(const MinicFunctionBodyView *body,
                                                const MinicTargetInvocation *target,
                                                MinicCoreSourceBuilder *output) {
-    return minic_core_lower_function_with_index(body, target, output, NULL);
+    MinicInlineVariantIndex variants = {0};
+    MinicCoreLowerStatus status;
+    if (body == NULL || body->program == NULL ||
+        !minic_inline_variant_index_build(body->program, &variants))
+        return MINIC_CORE_LOWER_ERROR;
+    status = minic_core_lower_function_with_index(
+        body, target, output, NULL, &variants);
+    minic_inline_variant_index_destroy(&variants);
+    return status;
 }
