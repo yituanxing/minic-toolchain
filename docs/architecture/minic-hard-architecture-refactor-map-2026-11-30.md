@@ -49,12 +49,14 @@
 
 ## 关键依赖，不要交叉返工
 
-`R1 CallInstanceContext ───────┬──> R2 Compiler-only CALL provenance / diagnostics
+```text
+R1 CallInstanceContext ───────┬──> R2 Compiler-only CALL provenance / diagnostics
                                ├──> R2 per-instance label / relocation owner
                                └──> R3 ASM source-use provenance
 R2 typed relocation live edges ─┴──> R5 machine symbol/use-role emission
 R4 Frontend mutation/borrow safety -> 上面所有 Source 身份迁移的可靠前置
-R3 GNU ASM contract ─────────────────> R5 typed MachineIR / target validation`
+R3 GNU ASM contract ─────────────────> R5 typed MachineIR / target validation
+```
 
 优先以 R1/R2 的共享语义合同为主：**不应先分别修 MC-085、MC-064、MC-072，再在通用 inliner 完成后全部重写。** R4 可并行审查，不强求先把 Frontend 完整重构，先守住新增 Sidecar 不借用会扩容的 AST 指针。R3 先设计 form contract，再逐家族替换；R5 与 R1 部分并行。
 
